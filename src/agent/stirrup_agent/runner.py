@@ -53,6 +53,14 @@ _DEFAULT_MODEL = "watsonx/meta-llama/llama-4-maverick-17b-128e-instruct-fp8"
 _DEFAULT_CODE_IMAGE = os.environ.get("STIRRUP_CODE_IMAGE", "assetops-code")
 _WORKING_CONTEXT_BUDGET = 100_000
 _CONTEXT_SUMMARIZATION_CUTOFF = 0.75
+# Optional domain knowledge for controlled comparisons (e.g. "stirrup + the same
+# knowledge another method gets"). The directory holds ``prompt.md`` (appended to
+# the system prompt) and, optionally, ``workspace/`` (copied into the code-exec
+# workspace under ``knowledge/`` before the first turn).
+_KNOWLEDGE_DIR_ENV = "STIRRUP_KNOWLEDGE_DIR"
+_KNOWLEDGE_WORKSPACE_PREFIX = "knowledge"
+# Router-side switch for thinking models (e.g. Qwen 3.5 via TokenRouter): no reasoning.
+_REASONING_OFF_ENV = "STIRRUP_REASONING_OFF"
 _CODE_EXEC_SYSTEM_PROMPT = """\
 Code execution:
 - MCP tools and their definitions are authoritative for domain data and semantics.
@@ -110,6 +118,39 @@ def _copy_workspace_contents(source: Path, destination: Path) -> None:
             shutil.copy2(item, target)
 
 
+def _knowledge_files(knowledge_dir: Path | None) -> list[tuple[str, Path]]:
+    """(workspace path, host file) for every file under ``<knowledge_dir>/workspace``."""
+    if knowledge_dir is None:
+        return []
+    root = knowledge_dir / "workspace"
+    if not root.is_dir():
+        return []
+    return [
+        (f"{_KNOWLEDGE_WORKSPACE_PREFIX}/{path.relative_to(root).as_posix()}", path)
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    ]
+
+
+def _seeding_provider_class(provider_cls, files: list[tuple[str, Path]]):
+    """Subclass of a code-exec provider that writes ``files`` into its workspace on entry."""
+
+    class _KnowledgeSeededCodeExecToolProvider(provider_cls):
+        _assetops_seed_files = tuple(files)
+
+        async def __aenter__(self):
+            tool = await super().__aenter__()
+            for workspace_path, host_path in self._assetops_seed_files:
+                await self.write_file_bytes(workspace_path, host_path.read_bytes())
+            _log.info(
+                "Seeded %d knowledge file(s) into the code workspace",
+                len(self._assetops_seed_files),
+            )
+            return tool
+
+    return _KnowledgeSeededCodeExecToolProvider
+
+
 def _preserving_provider_class(provider_cls):
     class _PreservingCodeExecToolProvider(provider_cls):
         def __init__(self, *args, preserve_dir: Path, **kwargs) -> None:
@@ -154,6 +195,8 @@ class StirrupAgentRunner(AgentRunner):
         max_turns: Stirrup agent loop bound.
         temperature: Optional sampling temperature passed to the Stirrup client.
         reasoning_effort: Optional reasoning effort passed to the Stirrup client.
+        knowledge_dir: Optional knowledge directory (``prompt.md`` plus optional
+            ``workspace/`` files); defaults to ``$STIRRUP_KNOWLEDGE_DIR``.
     """
 
     def __init__(
@@ -168,6 +211,7 @@ class StirrupAgentRunner(AgentRunner):
         max_turns: int = 30,
         temperature: float | None = None,
         reasoning_effort: str | None = None,
+        knowledge_dir: Path | str | None = None,
     ) -> None:
         super().__init__(llm, server_paths)
         if code_backend not in {"docker", "local"}:
@@ -190,6 +234,16 @@ class StirrupAgentRunner(AgentRunner):
         self._max_turns = max_turns
         self._temperature = temperature
         self._reasoning_effort = reasoning_effort
+        if knowledge_dir is None:
+            knowledge_dir = os.environ.get(_KNOWLEDGE_DIR_ENV) or None
+        self._knowledge_dir = (
+            Path(knowledge_dir).expanduser().resolve() if knowledge_dir is not None else None
+        )
+        if self._knowledge_dir is not None and not self._knowledge_dir.is_dir():
+            raise ValueError(f"knowledge directory not found: {self._knowledge_dir}")
+        self._knowledge_files = _knowledge_files(self._knowledge_dir)
+        if self._knowledge_files and not code_enabled:
+            raise ValueError("knowledge workspace files require the code track (code_enabled=True)")
 
     # -- client / tools ----------------------------------------------------
 
@@ -202,6 +256,11 @@ class StirrupAgentRunner(AgentRunner):
         )
 
         creds = resolve_router_creds(self._model_id)
+        if creds is not None and os.environ.get(_REASONING_OFF_ENV) == "1":
+            client_kwargs = {
+                **(client_kwargs or {}),
+                "extra_body": {"reasoning": {"enabled": False}},
+            }
         if creds is not None:
             from stirrup.clients.chat_completions_client import ChatCompletionsClient
 
@@ -264,6 +323,8 @@ class StirrupAgentRunner(AgentRunner):
             from stirrup.tools.code_backends.local import LocalCodeExecToolProvider
 
             provider_cls = LocalCodeExecToolProvider
+            if self._knowledge_files:
+                provider_cls = _seeding_provider_class(provider_cls, self._knowledge_files)
             kwargs = {"temp_base_dir": self._workspace_dir}
             if self._preserve_workspace:
                 provider_cls = _preserving_provider_class(provider_cls)
@@ -271,6 +332,10 @@ class StirrupAgentRunner(AgentRunner):
             return provider_cls(**kwargs)
         from stirrup.tools.code_backends.docker import DockerCodeExecToolProvider
 
+        if self._knowledge_files:
+            DockerCodeExecToolProvider = _seeding_provider_class(  # noqa: N806
+                DockerCodeExecToolProvider, self._knowledge_files
+            )
         if self._preserve_workspace:
             provider_cls = _preserving_provider_class(DockerCodeExecToolProvider)
             return provider_cls(
@@ -295,17 +360,28 @@ class StirrupAgentRunner(AgentRunner):
             self._build_mcp_provider(exec_env=code_provider),
         ]
 
+    def _knowledge_prompt(self) -> str:
+        if self._knowledge_dir is None:
+            return ""
+        path = self._knowledge_dir / "prompt.md"
+        text = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+        return f"\nDomain knowledge:\n{text}\n" if text else ""
+
     def _build_system_prompt(self) -> str:
-        """Append code-execution guidance when the code track is enabled."""
+        """Append code-execution guidance when the code track is enabled, then any
+        domain knowledge from the knowledge directory."""
         if not self._code_enabled:
-            return AGENT_SYSTEM_PROMPT
+            return AGENT_SYSTEM_PROMPT + self._knowledge_prompt()
 
         backend_prompt = (
             _DOCKER_CODE_EXEC_SYSTEM_PROMPT
             if self._code_backend == "docker"
             else _LOCAL_CODE_EXEC_SYSTEM_PROMPT
         )
-        return f"{AGENT_SYSTEM_PROMPT}\n{_CODE_EXEC_SYSTEM_PROMPT}\n{backend_prompt}"
+        return (
+            f"{AGENT_SYSTEM_PROMPT}\n{_CODE_EXEC_SYSTEM_PROMPT}\n{backend_prompt}"
+            + self._knowledge_prompt()
+        )
 
     # -- run ---------------------------------------------------------------
 
