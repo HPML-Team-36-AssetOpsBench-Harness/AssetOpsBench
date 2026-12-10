@@ -97,9 +97,7 @@ def _build_full_summary_logger():
     from stirrup.utils.logging import AgentLogger, console
 
     class _FullSummaryLogger(AgentLogger):
-        def context_summarization_complete(
-            self, summary: str, bridge: str
-        ) -> None:
+        def context_summarization_complete(self, summary: str, bridge: str) -> None:
             console.print(Text("✓ Summary Generated", style="bold green"))
             console.print(summary, markup=False, soft_wrap=True)
 
@@ -225,7 +223,9 @@ class StirrupAgentRunner(AgentRunner):
             else None
         )
         if preserve_workspace and self._workspace_dir is None:
-            raise ValueError("workspace_dir is required when preserve_workspace is enabled")
+            raise ValueError(
+                "workspace_dir is required when preserve_workspace is enabled"
+            )
         if preserve_workspace and code_backend not in {"docker", "local"}:
             raise ValueError(
                 "preserve_workspace is only supported with docker or local code backends"
@@ -237,13 +237,17 @@ class StirrupAgentRunner(AgentRunner):
         if knowledge_dir is None:
             knowledge_dir = os.environ.get(_KNOWLEDGE_DIR_ENV) or None
         self._knowledge_dir = (
-            Path(knowledge_dir).expanduser().resolve() if knowledge_dir is not None else None
+            Path(knowledge_dir).expanduser().resolve()
+            if knowledge_dir is not None
+            else None
         )
         if self._knowledge_dir is not None and not self._knowledge_dir.is_dir():
             raise ValueError(f"knowledge directory not found: {self._knowledge_dir}")
         self._knowledge_files = _knowledge_files(self._knowledge_dir)
         if self._knowledge_files and not code_enabled:
-            raise ValueError("knowledge workspace files require the code track (code_enabled=True)")
+            raise ValueError(
+                "knowledge workspace files require the code track (code_enabled=True)"
+            )
 
     # -- client / tools ----------------------------------------------------
 
@@ -324,7 +328,9 @@ class StirrupAgentRunner(AgentRunner):
 
             provider_cls = LocalCodeExecToolProvider
             if self._knowledge_files:
-                provider_cls = _seeding_provider_class(provider_cls, self._knowledge_files)
+                provider_cls = _seeding_provider_class(
+                    provider_cls, self._knowledge_files
+                )
             kwargs = {"temp_base_dir": self._workspace_dir}
             if self._preserve_workspace:
                 provider_cls = _preserving_provider_class(provider_cls)
@@ -332,19 +338,18 @@ class StirrupAgentRunner(AgentRunner):
             return provider_cls(**kwargs)
         from stirrup.tools.code_backends.docker import DockerCodeExecToolProvider
 
+        docker_cls = DockerCodeExecToolProvider
         if self._knowledge_files:
-            DockerCodeExecToolProvider = _seeding_provider_class(  # noqa: N806
-                DockerCodeExecToolProvider, self._knowledge_files
-            )
+            docker_cls = _seeding_provider_class(docker_cls, self._knowledge_files)
         if self._preserve_workspace:
-            provider_cls = _preserving_provider_class(DockerCodeExecToolProvider)
+            provider_cls = _preserving_provider_class(docker_cls)
             return provider_cls(
                 _DEFAULT_CODE_IMAGE,
                 is_dockerfile=False,
                 temp_base_dir=self._workspace_dir,
                 preserve_dir=self._workspace_dir,
             )
-        return DockerCodeExecToolProvider.from_image(
+        return docker_cls.from_image(
             _DEFAULT_CODE_IMAGE,
             temp_base_dir=self._workspace_dir,
         )

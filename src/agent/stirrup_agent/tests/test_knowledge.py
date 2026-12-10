@@ -28,13 +28,17 @@ def test_no_knowledge_keeps_the_default_prompt(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_knowledge_prompt_is_appended(tmp_path: Path):
-    runner = StirrupAgentRunner(code_backend="local", knowledge_dir=_knowledge(tmp_path))
+    runner = StirrupAgentRunner(
+        code_backend="local", knowledge_dir=_knowledge(tmp_path)
+    )
     prompt = runner._build_system_prompt()
     assert prompt.startswith(AGENT_SYSTEM_PROMPT)
     assert prompt.rstrip().endswith("Domain knowledge:\nMaintIE scheme goes here.")
 
 
-def test_knowledge_dir_from_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_knowledge_dir_from_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setenv("STIRRUP_KNOWLEDGE_DIR", str(_knowledge(tmp_path, files=False)))
     runner = StirrupAgentRunner(code_enabled=False)
     assert "MaintIE scheme goes here." in runner._build_system_prompt()
@@ -57,12 +61,16 @@ def test_missing_knowledge_dir_is_an_error(tmp_path: Path):
 
 @pytest.mark.anyio
 async def test_local_code_workspace_is_seeded(tmp_path: Path):
-    runner = StirrupAgentRunner(code_backend="local", knowledge_dir=_knowledge(tmp_path))
+    runner = StirrupAgentRunner(
+        code_backend="local", knowledge_dir=_knowledge(tmp_path)
+    )
     provider = runner._build_code_provider()
     await provider.__aenter__()
     try:
         assert provider.temp_dir is not None
-        assert (provider.temp_dir / "knowledge" / "tags.json").read_text() == '{"WO1": {}}'
+        assert (
+            provider.temp_dir / "knowledge" / "tags.json"
+        ).read_text() == '{"WO1": {}}'
         assert (provider.temp_dir / "knowledge" / "sub" / "notes.txt").exists()
     finally:
         await provider.__aexit__(None, None, None)
@@ -72,5 +80,10 @@ def test_reasoning_off_switch_for_router_models(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("TOKENROUTER_API_KEY", "test-key")
     monkeypatch.setenv("TOKENROUTER_BASE_URL", "https://api.tokenrouter.example/v1")
     monkeypatch.setenv("STIRRUP_REASONING_OFF", "1")
-    client = StirrupAgentRunner(model="tokenrouter/qwen/qwen3.5-9b", temperature=0.0)._build_client()
-    assert client._kwargs == {"temperature": 0.0, "extra_body": {"reasoning": {"enabled": False}}}
+    client = StirrupAgentRunner(
+        model="tokenrouter/qwen/qwen3.5-9b", temperature=0.0
+    )._build_client()
+    assert client._kwargs == {
+        "temperature": 0.0,
+        "extra_body": {"reasoning": {"enabled": False}},
+    }
