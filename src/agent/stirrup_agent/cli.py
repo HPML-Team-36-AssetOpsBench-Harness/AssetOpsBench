@@ -44,6 +44,11 @@ environment variables:
   TOKENROUTER_BASE_URL  TokenRouter base URL (e.g. https://api.tokenrouter.com/v1)
   WATSONX_APIKEY/...    Standard LiteLLM watsonx vars (for watsonx/* models)
   STIRRUP_CODE_IMAGE    Docker image for the code track (default assetops-code)
+  STIRRUP_KNOWLEDGE_DIR Optional knowledge folder: prompt.md is appended to the
+                        system prompt; files under workspace/ are copied into
+                        the code workspace as knowledge/... (code track only)
+  STIRRUP_REASONING_OFF Set to 1 to switch thinking off on router models
+                        (sends reasoning: {enabled: false})
 
 examples:
   stirrup-agent "What assets are at site MAIN?"
